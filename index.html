@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Meteor Dodge — built by an AI agent from one prompt</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #070714; height: 100%; }
+  body { display: flex; align-items: center; justify-content: center; font-family: system-ui, sans-serif; }
+  #wrap { text-align: center; }
+  canvas { background: #0b0b22; border: 2px solid #3a3a6e; border-radius: 10px; display: block; }
+  p { color: #9aa0c3; font-size: 13px; margin: 8px 0 0; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="game" width="480" height="640"></canvas>
+  <p>Steer with mouse, arrow keys or touch &mdash; survive as long as you can. The timer is your score.</p>
+</div>
+<script>
+'use strict';
+// Meteor Dodge: dodge falling meteors in a rocket. Survive — the timer is the score.
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+
+// Starfield: fixed twinkling dots so the sky feels alive.
+const stars = [];
+for (let i = 0; i < 90; i++) {
+  stars.push({ x: Math.random() * W, y: Math.random() * H, r: Math.random() * 1.6 + 0.4, p: Math.random() * 6.28 });
+}
+
+const rocket = { x: W / 2, y: H - 80, r: 15, vx: 0 };
+let meteors = [];
+let state = 'ready'; // 'ready' | 'playing' | 'over'
+let elapsed = 0;     // seconds survived — this is the score
+let spawnIn = 0;     // ms until the next meteor
+let last = performance.now();
+let targetX = null;  // mouse / touch target
+let keys = {};
+
+// A meteor is a jagged rock: random radius, drift, spin and a lumpy outline.
+function spawnMeteor() {
+  const r = 10 + Math.random() * 16;
+  const bumps = [];
+  const n = 9;
+  for (let i = 0; i < n; i++) bumps.push(0.75 + Math.random() * 0.5);
+  meteors.push({
+    x: r + Math.random() * (W - 2 * r),
+    y: -r - 10,
+    r: r,
+    vy: 130 + elapsed * 7 + Math.random() * 60,
+    vx: (Math.random() - 0.5) * 40,
+    rot: Math.random() * 6.28,
+    vr: (Math.random() - 0.5) * 2.4,
+    bumps: bumps
+  });
+}
+
+function reset() {
+  meteors = [];
+  elapsed = 0;
+  spawnIn = 300;
+  rocket.x = W / 2;
+  rocket.vx = 0;
+  targetX = null;
+  state = 'playing';
+}
+
+function drawRocket() {
+  const x = rocket.x, y = rocket.y;
+  ctx.save();
+  ctx.translate(x, y);
+  // Flame flicker.
+  const f = 10 + Math.random() * 10;
+  ctx.fillStyle = '#ff9a3c';
+  ctx.beginPath();
+  ctx.moveTo(-7, 16); ctx.lineTo(0, 16 + f); ctx.lineTo(7, 16);
+  ctx.closePath(); ctx.fill();
+  // Body.
+  ctx.fillStyle = '#e8ecf5';
+  ctx.beginPath();
+  ctx.moveTo(0, -24); ctx.quadraticCurveTo(12, -6, 10, 14);
+  ctx.lineTo(-10, 14); ctx.quadraticCurveTo(-12, -6, 0, -24);
+  ctx.fill();
+  // Window.
+  ctx.fillStyle = '#39c2ff';
+  ctx.beginPath(); ctx.arc(0, -4, 5, 0, 6.29); ctx.fill();
+  // Fins.
+  ctx.fillStyle = '#ff5470';
+  ctx.beginPath(); ctx.moveTo(-10, 6); ctx.lineTo(-18, 18); ctx.lineTo(-10, 16); ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(10, 6); ctx.lineTo(18, 18); ctx.lineTo(10, 16); ctx.closePath(); ctx.fill();
+  ctx.restore();
+}
+
+function drawMeteor(m) {
+  ctx.save();
+  ctx.translate(m.x, m.y);
+  ctx.rotate(m.rot);
+  ctx.fillStyle = '#8a7f74';
+  ctx.strokeStyle = '#5d534b';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  const n = m.bumps.length;
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * 6.283;
+    const rr = m.r * m.bumps[i];
+    const px = Math.cos(a) * rr, py = Math.sin(a) * rr;
+    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+  }
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+  // Craters.
+  ctx.fillStyle = '#6b6156';
+  ctx.beginPath(); ctx.arc(-m.r * 0.25, -m.r * 0.1, m.r * 0.22, 0, 6.29); ctx.fill();
+  ctx.beginPath(); ctx.arc(m.r * 0.3, m.r * 0.3, m.r * 0.16, 0, 6.29); ctx.fill();
+  ctx.restore();
+}
+
+function drawBackground(t) {
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#0b0b22');
+  g.addColorStop(1, '#1a1033');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+  for (const s of stars) {
+    ctx.globalAlpha = 0.35 + 0.65 * Math.abs(Math.sin(t / 700 + s.p));
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, 6.29); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawHUD() {
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 26px system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('SURVIVED ' + elapsed.toFixed(1) + 's', 14, 36);
+  ctx.font = '14px system-ui, sans-serif';
+  ctx.fillStyle = '#9aa0c3';
+  ctx.textAlign = 'right';
+  ctx.fillText('METEOR DODGE', W - 14, 32);
+}
+
+function drawCenter(lines) {
+  ctx.textAlign = 'center';
+  lines.forEach((ln, i) => {
+    ctx.font = ln.big ? 'bold 30px system-ui, sans-serif' : '17px system-ui, sans-serif';
+    ctx.fillStyle = ln.color || '#ffffff';
+    ctx.fillText(ln.text, W / 2, H / 2 - 30 + i * 34);
+  });
+}
+
+function step(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  drawBackground(now);
+
+  if (state === 'playing') {
+    elapsed += dt;
+    // Steering: mouse/touch glides toward the pointer; arrows push.
+    if (targetX !== null) {
+      rocket.x += (targetX - rocket.x) * Math.min(1, dt * 14);
+    }
+    if (keys['ArrowLeft']) rocket.x -= 340 * dt;
+    if (keys['ArrowRight']) rocket.x += 340 * dt;
+    rocket.x = Math.max(18, Math.min(W - 18, rocket.x));
+
+    // Spawn faster and faster the longer you live.
+    spawnIn -= dt * 1000;
+    if (spawnIn <= 0) {
+      spawnMeteor();
+      spawnIn = Math.max(170, 420 - elapsed * 9);
+    }
+    for (const m of meteors) {
+      m.y += m.vy * dt;
+      m.x += m.vx * dt;
+      m.rot += m.vr * dt;
+    }
+    meteors = meteors.filter(m => m.y - m.r < H + 20);
+
+    // A hit ends the run.
+    for (const m of meteors) {
+      const dx = m.x - rocket.x, dy = m.y - rocket.y;
+      if (dx * dx + dy * dy < (m.r + rocket.r - 2) * (m.r + rocket.r - 2)) {
+        state = 'over';
+        break;
+      }
+    }
+  }
+
+  for (const m of meteors) drawMeteor(m);
+  if (state !== 'over') drawRocket();
+  drawHUD();
+
+  if (state === 'ready') {
+    drawCenter([
+      { text: 'METEOR DODGE', big: true },
+      { text: 'Dodge the falling meteors.', color: '#c9cdf0' },
+      { text: 'Click or press any key to launch', color: '#9aa0c3' }
+    ]);
+  } else if (state === 'over') {
+    drawCenter([
+      { text: 'HIT!', big: true, color: '#ff5470' },
+      { text: 'You survived ' + elapsed.toFixed(1) + 's', color: '#ffffff' },
+      { text: 'Press R (or click) to play again', color: '#9aa0c3' }
+    ]);
+  }
+
+  requestAnimationFrame(step);
+}
+
+function pointerX(e) {
+  const r = canvas.getBoundingClientRect();
+  const cx = (e.touches ? e.touches[0].clientX : e.clientX) - r.left;
+  return cx * (W / r.width);
+}
+
+canvas.addEventListener('mousemove', e => { targetX = pointerX(e); });
+canvas.addEventListener('touchmove', e => { targetX = pointerX(e); e.preventDefault(); }, { passive: false });
+canvas.addEventListener('touchstart', e => {
+  targetX = pointerX(e);
+  if (state === 'ready' || state === 'over') reset();
+  e.preventDefault();
+}, { passive: false });
+canvas.addEventListener('mousedown', () => {
+  if (state === 'ready' || state === 'over') reset();
+});
+window.addEventListener('keydown', e => {
+  if (state === 'ready') { reset(); return; }
+  if (state === 'over' && (e.key === 'r' || e.key === 'R')) { reset(); return; }
+  keys[e.key] = true;
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') e.preventDefault();
+});
+window.addEventListener('keyup', e => { keys[e.key] = false; });
+
+requestAnimationFrame(step);
+</script>
+</body>
+</html>
